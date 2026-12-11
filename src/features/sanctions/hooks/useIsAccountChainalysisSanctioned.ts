@@ -33,6 +33,12 @@ const DEFAULT_ORACLE_ADDRESS = '0x40C57923924B5c5c5455c48D93317139ADDaC8fb' as c
 const SANCTIONS_API_TIMEOUT_MS = 5_000;
 
 const customOracle = (process.env.NEXT_PUBLIC_SANCTIONS_ORACLE_ADDRESS || '').trim();
+const hasInvalidOracleOverride = Boolean(customOracle) && !isAddress(customOracle);
+if (hasInvalidOracleOverride) {
+  console.error(
+    'Invalid NEXT_PUBLIC_SANCTIONS_ORACLE_ADDRESS; failing closed instead of querying the default oracle.',
+  );
+}
 const ORACLE_ADDRESS: `0x${string}` = isAddress(customOracle)
   ? customOracle
   : DEFAULT_ORACLE_ADDRESS;
@@ -67,6 +73,7 @@ export async function fetchSanctionsApiStatus(
   try {
     const res = await fetch(endpoint.toString(), {
       headers: { Accept: 'application/json' },
+      redirect: 'error',
       signal: controller.signal,
     });
     if (!res.ok) throw new Error(`Sanctions API HTTP ${res.status}`);
@@ -96,6 +103,7 @@ export function useIsAccountChainalysisSanctioned() {
     queryFn: ({ signal }) => fetchSanctionsApiStatus(evmAddress!, SANCTIONS_API_URL, signal),
     enabled: useApi && Boolean(evmAddress),
     staleTime: 5 * 60 * 1000,
+    refetchInterval: 5 * 60 * 1000,
   });
 
   const sanctioned = useReadContract({
@@ -104,8 +112,14 @@ export function useIsAccountChainalysisSanctioned() {
     args: [isAddress(evmAddress) ? evmAddress : '0x'],
     chainId: 1,
     address: ORACLE_ADDRESS,
-    query: { enabled: !useApi && !!evmAddress },
+    query: { enabled: !useApi && !hasInvalidOracleOverride && !!evmAddress },
   });
 
-  return useApi ? Boolean(apiSanctioned.data) : Boolean(sanctioned.data);
+  if (!evmAddress) return false;
+  if (useApi) {
+    // Fail closed while pending or on API/coverage errors in opt-in API mode.
+    return apiSanctioned.data !== false;
+  }
+  if (hasInvalidOracleOverride) return true;
+  return Boolean(sanctioned.data);
 }
